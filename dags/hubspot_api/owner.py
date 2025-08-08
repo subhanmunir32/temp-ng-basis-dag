@@ -91,7 +91,7 @@ def fetch():
             print(f'Success for {len(df)} rows')
 
         else:
-            raise ValueError("No new owner data detected. Skipping data insert.")
+            print("No new owner data detected. Skipping data insert.")
         
     except ApiException as e:
         print("Exception when calling owners_api->get_page: %s\n" % e)
