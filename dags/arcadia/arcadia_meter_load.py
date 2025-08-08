@@ -529,5 +529,5 @@ with DAG(
     
     # Set task dependencies
     fetch_meters_task >> check_meters_task >> [load_meters_task, load_meters_staging_task]
-    load_meters_task
-    load_meters_staging_task
+    # load_meters_task
+    # load_meters_staging_task
