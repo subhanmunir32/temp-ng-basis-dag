@@ -1,0 +1,427 @@
+import pandas as pd
+from airflow.models import DAG
+from airflow.operators.python import PythonOperator
+
+from datetime import datetime
+import os
+import logging
+from dags.utils.slack_notifications import create_slack_callback
+import hubspot
+from hubspot.crm.owners import ApiException as OwnersApiException
+from hubspot.crm.companies import (
+    BatchInputSimplePublicObjectBatchInput,
+    SimplePublicObjectInput,
+    ApiException as CompaniesApiException,
+)
+
+logger = logging.getLogger(__name__)
+
+# HubSpot client setup
+access_token = os.getenv("HUBSPOT_OWNER_READ_ONLY_API_KEY")
+client = hubspot.Client.create(access_token=access_token)
+
+MAX_LEADS_PER_TIER = {"Tier 1A": 15, "Tier 1": 25, "Tier 2": 40}
+
+TARGET_SQ_LEADS_PER_TIER = {"Tier 1A": 4, "Tier 1": 6, "Tier 2": 10}
+
+TEAM_IDS = ["12440428", "12440437"]
+
+
+def get_owner_list_from_hubspot():
+    """Fetch owners from the specified teams"""
+    try:
+
+        api_response = client.crm.owners.owners_api.get_page(limit=500, archived=False)
+        all_owners = api_response.to_dict().get("results", [])
+
+        # Filter owners by team IDs
+        filtered_owners = []
+        for owner in all_owners:
+            if owner.get("teams"):
+                for team in owner["teams"]:
+                    if team.get("id") in TEAM_IDS:
+                        filtered_owners.append(owner)
+                        break
+
+        return filtered_owners
+
+    except OwnersApiException as e:
+        create_slack_callback(
+            f"🔥 Lead Recycling V2 failed to fetch Hubspot Owners - Error: {str(e)}",
+            "#tech-alerts",
+        )
+        raise
+
+
+def get_companies_from_hubspot(**kwargs):
+    """Fetch companies using HubSpot search API with filters"""
+    try:
+        logger.info("Fetching companies from HubSpot")
+
+        # Get owners from previous task
+        ti = kwargs["ti"]
+        owners = ti.xcom_pull(task_ids="get_owner_list_from_hubspot")
+        owner_ids = [owner["id"] for owner in owners]
+
+        # Properties to retrieve
+        properties = [
+            "lifecyclestage",
+            "hs_lead_status",
+            "hubspot_owner_id",
+            "last_stage_date",
+            "notes_last_contacted",
+            "on_break",
+            "owner_history",
+        ]
+
+        # Search for all companies owned by our team members (both Suspect and Prospect stages)
+        owned_companies = []
+        unowned_companies = []
+
+        # Get owned companies (both Suspect and Prospect stages)
+        for owner_id in owner_ids:
+            try:
+                search_request = {
+                    "filterGroups": [
+                        {
+                            "filters": [
+                                {
+                                    "propertyName": "hubspot_owner_id",
+                                    "operator": "EQ",
+                                    "value": str(owner_id),
+                                },
+                                {
+                                    "propertyName": "lifecyclestage",
+                                    "operator": "IN",
+                                    "values": ["Suspect", "Prospect"],
+                                },
+                                {
+                                    "propertyName": "hs_lead_status",
+                                    "operator": "IN",
+                                    "values": ["Tier 1A", "Tier 1", "Tier 2"],
+                                },
+                            ]
+                        }
+                    ],
+                    "properties": properties,
+                    "limit": 100,
+                }
+
+                api_response = client.crm.companies.search_api.do_search(
+                    public_object_search_request=search_request
+                )
+
+                companies = api_response.to_dict().get("results", [])
+                owned_companies.extend(companies)
+
+            except CompaniesApiException as e:
+                logger.warning(
+                    f"Error fetching companies for owner {owner_id}: {str(e)}"
+                )
+                continue
+
+        # Get unowned companies (Sales Qualified / Suspect stage only)
+        try:
+            search_request = {
+                "filterGroups": [
+                    {
+                        "filters": [
+                            {
+                                "propertyName": "lifecyclestage",
+                                "operator": "EQ",
+                                "value": "Suspect",
+                            },
+                            {
+                                "propertyName": "hs_lead_status",
+                                "operator": "IN",
+                                "values": ["Tier 1A", "Tier 1", "Tier 2"],
+                            },
+                            {
+                                "propertyName": "hubspot_owner_id",
+                                "operator": "NOT_HAS_PROPERTY",
+                            },
+                            {
+                                "propertyName": "on_break",
+                                "operator": "NEQ",
+                                "value": "true",
+                            },
+                        ]
+                    }
+                ],
+                "properties": properties,
+                "limit": 500,
+            }
+
+            api_response = client.crm.companies.search_api.do_search(
+                public_object_search_request=search_request
+            )
+
+            unowned_companies = api_response.to_dict().get("results", [])
+
+        except CompaniesApiException as e:
+            logger.error(f"Error fetching unowned companies: {str(e)}")
+            raise
+
+        logger.info(
+            f"Found {len(owned_companies)} owned companies and {len(unowned_companies)} unowned companies"
+        )
+
+        return {
+            "owners": owners,
+            "owned_companies": owned_companies,
+            "unowned_companies": unowned_companies,
+        }
+
+    except Exception as e:
+        logger.error(f"Failed to fetch companies: {str(e)}")
+        create_slack_callback(
+            f"🔥 Lead Recycling V2 failed to fetch companies - Error: {str(e)}",
+            "#tech-alerts",
+        )
+        raise
+
+
+def process_lead_recycling(**kwargs):
+    """Main function to process lead recycling logic"""
+    try:
+        logger.info("Starting lead recycling process")
+
+        # Get data from previous task
+        ti = kwargs["ti"]
+        data = ti.xcom_pull(task_ids="get_companies")
+
+        owners = data["owners"]
+        owned_companies = data["owned_companies"]
+        unowned_companies = data["unowned_companies"]
+
+        # Convert to DataFrames for easier processing
+        df_owned = pd.DataFrame(
+            [
+                {
+                    "id": comp["id"],
+                    "owner_id": comp["properties"].get("hubspot_owner_id"),
+                    "stage": comp["properties"].get("lifecyclestage"),
+                    "tier": comp["properties"].get("hs_lead_status"),
+                    "last_stage_date": comp["properties"].get("last_stage_date"),
+                    "notes_last_contacted": comp["properties"].get(
+                        "notes_last_contacted"
+                    ),
+                    "owner_history": comp["properties"].get("owner_history", ""),
+                }
+                for comp in owned_companies
+            ]
+        )
+
+        df_unowned = pd.DataFrame(
+            [
+                {
+                    "id": comp["id"],
+                    "tier": comp["properties"].get("hs_lead_status"),
+                    "last_stage_date": comp["properties"].get("last_stage_date"),
+                    "notes_last_contacted": comp["properties"].get(
+                        "notes_last_contacted"
+                    ),
+                    "owner_history": comp["properties"].get("owner_history", ""),
+                }
+                for comp in unowned_companies
+            ]
+        )
+
+        # Filter unowned companies for stale leads (older than 90 days)
+        df_unowned["last_stage_date"] = pd.to_datetime(
+            df_unowned["last_stage_date"], errors="coerce"
+        )
+        df_unowned["notes_last_contacted"] = pd.to_datetime(
+            df_unowned["notes_last_contacted"], errors="coerce"
+        )
+
+        # Prioritize leads: first those older than 90 days by stage date, then by last contacted
+        cutoff_date = pd.Timestamp.now() - pd.Timedelta(days=90)
+
+        df_stale_by_stage = df_unowned[
+            df_unowned["last_stage_date"] <= cutoff_date
+        ].sort_values("last_stage_date", ascending=True)
+
+        df_recent_by_contact = df_unowned[
+            df_unowned["last_stage_date"] > cutoff_date
+        ].sort_values("notes_last_contacted", ascending=True)
+
+        df_unowned_sorted = pd.concat([df_stale_by_stage, df_recent_by_contact])
+
+        # Create owner summary
+        owner_summary = []
+        for owner in owners:
+            owner_id = owner["id"]
+            owner_name = f"{owner['firstName']} {owner['lastName']}"
+
+            # Count current leads by tier and stage
+            owner_companies = df_owned[df_owned["owner_id"] == owner_id]
+
+            summary = {"owner_id": owner_id, "owner_name": owner_name}
+
+            for tier in ["Tier 1A", "Tier 1", "Tier 2"]:
+                # Count total leads (both Suspect and Prospect stages)
+                total_count = len(owner_companies[owner_companies["tier"] == tier])
+                # Count Sales Qualified leads (Suspect stage only)
+                sq_count = len(
+                    owner_companies[
+                        (owner_companies["tier"] == tier)
+                        & (owner_companies["stage"] == "Suspect")
+                    ]
+                )
+
+                summary[f"{tier}_total"] = total_count
+                summary[f"{tier}_sq"] = sq_count
+
+            owner_summary.append(summary)
+
+        df_owners = pd.DataFrame(owner_summary)
+        logger.info(f"Owner summary:\n{df_owners}")
+
+        # Calculate assignments needed
+        assignments = []
+
+        # Separate unowned companies by tier for assignment
+        tier_pools = {}
+        for tier in ["Tier 1A", "Tier 1", "Tier 2"]:
+            tier_pools[tier] = df_unowned_sorted[
+                df_unowned_sorted["tier"] == tier
+            ].copy()
+
+        # Process each owner
+        for _, owner in df_owners.iterrows():
+            owner_id = owner["owner_id"]
+            owner_name = owner["owner_name"]
+
+            logger.info(f"Processing assignments for {owner_name} (ID: {owner_id})")
+
+            for tier in ["Tier 1A", "Tier 1", "Tier 2"]:
+                current_total = owner[f"{tier}_total"]
+                current_sq = owner[f"{tier}_sq"]
+                max_total = MAX_LEADS_PER_TIER[tier]
+                target_sq = TARGET_SQ_LEADS_PER_TIER[tier]
+
+                # Calculate how many SQ leads we can assign
+                available_slots = max_total - current_total
+                sq_needed = max(0, target_sq - current_sq)
+                leads_to_assign = min(available_slots, sq_needed)
+
+                if leads_to_assign > 0:
+                    # Filter out companies this owner previously owned
+                    available_pool = tier_pools[tier][
+                        ~tier_pools[tier]["owner_history"].str.contains(
+                            str(owner_id), na=False
+                        )
+                    ]
+
+                    # Assign leads
+                    leads_to_assign = min(leads_to_assign, len(available_pool))
+                    assigned_leads = available_pool.head(leads_to_assign)
+
+                    # Add to assignments
+                    for _, lead in assigned_leads.iterrows():
+                        assignments.append(
+                            {
+                                "id": str(lead["id"]),
+                                "properties": {"hubspot_owner_id": str(owner_id)},
+                            }
+                        )
+
+                    # Remove assigned leads from pool
+                    tier_pools[tier] = tier_pools[tier][
+                        ~tier_pools[tier]["id"].isin(assigned_leads["id"])
+                    ]
+
+                    logger.info(
+                        f"Assigned {leads_to_assign} {tier} leads to {owner_name}"
+                    )
+
+        logger.info(f"Total assignments: {len(assignments)}")
+
+        if assignments:
+            # Update companies in batches
+            # batch_update_companies(assignments)
+            logger.info("Company assignments would be updated here.")
+            logger.info(assignments)
+        else:
+            logger.info("No assignments to make")
+
+        return len(assignments)
+
+    except Exception as e:
+        logger.error(f"Error in lead recycling process: {str(e)}")
+        create_slack_callback(
+            f"🔥 Lead Recycling V2 failed during lead recycling processing - Error: {str(e)}",
+            "#tech-alerts",
+        )
+        raise
+
+
+def batch_update_companies(assignments):
+    """Update company owners in batches"""
+    try:
+        logger.info(f"Updating {len(assignments)} company assignments")
+
+        batch_size = 100
+        for i in range(0, len(assignments), batch_size):
+            batch = assignments[i : i + batch_size]
+
+            # Prepare batch input
+            inputs = [
+                SimplePublicObjectInput(
+                    id=assignment["id"], properties=assignment["properties"]
+                )
+                for assignment in batch
+            ]
+
+            batch_input = BatchInputSimplePublicObjectBatchInput(inputs=inputs)
+
+            # Make API call
+            api_response = client.crm.companies.batch_api.update(
+                batch_input_simple_public_object_batch_input=batch_input
+            )
+
+            logger.info(f"Updated batch of {len(batch)} companies successfully")
+
+        logger.info("All company assignments completed successfully")
+
+    except CompaniesApiException as e:
+        logger.error(f"Error updating companies: {str(e)}")
+        create_slack_callback(
+            f"🔥 Lead Recycling V2 failed to update companies - Error: {str(e)}",
+            "#tech-alerts",
+        )
+        raise
+
+
+# Slack notification for failures
+slack_notifier_on_failure = create_slack_callback(
+    "🔥 Lead Recycling V2 failed! Check the logs immediately.", "#tech-alerts"
+)
+
+# DAG definition
+with DAG(
+    "lead_recycling_v2",
+    start_date=datetime(2025, 8, 10),
+    schedule="@weekly",
+    catchup=False,
+    on_failure_callback=slack_notifier_on_failure,
+) as dag:
+
+    get_owners_task = PythonOperator(
+        task_id="get_owner_list_from_hubspot",
+        python_callable=get_owner_list_from_hubspot,
+    )
+
+    get_companies_task = PythonOperator(
+        task_id="get_companies",
+        python_callable=get_companies_from_hubspot,
+    )
+
+    process_recycling_task = PythonOperator(
+        task_id="process_recycling",
+        python_callable=process_lead_recycling,
+    )
+
+    # Define task dependencies
+    get_owners_task >> get_companies_task >> process_recycling_task
