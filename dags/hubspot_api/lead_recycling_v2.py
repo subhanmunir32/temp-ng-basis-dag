@@ -79,96 +79,106 @@ def get_companies_from_hubspot(**kwargs):
             "owner_history",
         ]
 
-        # Search for all companies owned by our team members (both Suspect and Prospect stages)
-        owned_companies = []
-        unowned_companies = []
+        def fetch_all_results(search_request):
+            """Helper function to handle pagination and fetch all results"""
+            all_results = []
+            after = None
 
-        # Get owned companies (both Suspect and Prospect stages)
-        for owner_id in owner_ids:
-            try:
-                search_request = {
-                    "filterGroups": [
-                        {
-                            "filters": [
-                                {
-                                    "propertyName": "hubspot_owner_id",
-                                    "operator": "EQ",
-                                    "value": str(owner_id),
-                                },
-                                {
-                                    "propertyName": "lifecyclestage",
-                                    "operator": "IN",
-                                    "values": ["Suspect", "Prospect"],
-                                },
-                                {
-                                    "propertyName": "hs_lead_status",
-                                    "operator": "IN",
-                                    "values": ["Tier 1A", "Tier 1", "Tier 2"],
-                                },
-                            ]
-                        }
-                    ],
-                    "properties": properties,
-                    "limit": 100,
-                }
+            while True:
+                if after:
+                    search_request["after"] = after
 
                 api_response = client.crm.companies.search_api.do_search(
                     public_object_search_request=search_request
                 )
 
-                companies = api_response.to_dict().get("results", [])
-                owned_companies.extend(companies)
+                response_data = api_response.to_dict()
+                results = response_data.get("results", [])
+                all_results.extend(results)
 
-            except CompaniesApiException as e:
-                logger.warning(
-                    f"Error fetching companies for owner {owner_id}: {str(e)}"
-                )
-                continue
+                # Check if there are more pages
+                paging = response_data.get("paging")
+                if paging and paging.get("next"):
+                    after = paging["next"]["after"]
+                else:
+                    break
 
-        # Get unowned companies (Sales Qualified / Suspect stage only)
-        try:
-            search_request = {
-                "filterGroups": [
-                    {
-                        "filters": [
-                            {
-                                "propertyName": "lifecyclestage",
-                                "operator": "EQ",
-                                "value": "Suspect",
-                            },
-                            {
-                                "propertyName": "hs_lead_status",
-                                "operator": "IN",
-                                "values": ["Tier 1A", "Tier 1", "Tier 2"],
-                            },
-                            {
-                                "propertyName": "hubspot_owner_id",
-                                "operator": "NOT_HAS_PROPERTY",
-                            },
-                            {
-                                "propertyName": "on_break",
-                                "operator": "NEQ",
-                                "value": "true",
-                            },
-                        ]
-                    }
-                ],
-                "properties": properties,
-                "limit": 500,
-            }
+            return all_results
 
-            api_response = client.crm.companies.search_api.do_search(
-                public_object_search_request=search_request
-            )
+        # Single search for all relevant companies using OR logic
+        search_request = {
+            "filterGroups": [
+                # Filter group 1: Owned companies (both Suspect and Prospect stages)
+                {
+                    "filters": [
+                        {
+                            "propertyName": "hubspot_owner_id",
+                            "operator": "IN",
+                            "values": owner_ids,
+                        },
+                        {
+                            "propertyName": "lifecyclestage",
+                            "operator": "IN",
+                            "values": ["Suspect", "Prospect"],
+                        },
+                        {
+                            "propertyName": "hs_lead_status",
+                            "operator": "IN",
+                            "values": ["Tier 1A", "Tier 1", "Tier 2"],
+                        },
+                    ]
+                },
+                # Filter group 2: Unowned companies (Suspect stage only for recycling)
+                {
+                    "filters": [
+                        {
+                            "propertyName": "lifecyclestage",
+                            "operator": "EQ",
+                            "value": "Suspect",
+                        },
+                        {
+                            "propertyName": "hs_lead_status",
+                            "operator": "IN",
+                            "values": ["Tier 1A", "Tier 1", "Tier 2"],
+                        },
+                        {
+                            "propertyName": "hubspot_owner_id",
+                            "operator": "NOT_HAS_PROPERTY",
+                        },
+                        {
+                            "propertyName": "on_break",
+                            "operator": "NEQ",
+                            "value": "true",
+                        },
+                    ]
+                },
+            ],
+            "properties": properties,
+            "limit": 100,
+        }
 
-            unowned_companies = api_response.to_dict().get("results", [])
+        logger.info("Fetching all relevant companies in single API call...")
+        all_companies = fetch_all_results(search_request)
+        logger.info(f"Retrieved {len(all_companies)} total companies")
 
-        except CompaniesApiException as e:
-            logger.error(f"Error fetching unowned companies: {str(e)}")
-            raise
+        # Separate companies into owned and unowned based on owner criteria
+        owned_companies = []
+        unowned_companies = []
+
+        for company in all_companies:
+            props = company.get("properties", {})
+            owner_id = props.get("hubspot_owner_id")
+            lifecycle_stage = props.get("lifecyclestage")
+
+            # Check if company is owned by one of our team members
+            if owner_id and owner_id in owner_ids:
+                owned_companies.append(company)
+            # Unowned companies should be in Suspect stage (Sales Qualified) for recycling
+            elif not owner_id and lifecycle_stage == "Suspect":
+                unowned_companies.append(company)
 
         logger.info(
-            f"Found {len(owned_companies)} owned companies and {len(unowned_companies)} unowned companies"
+            f"Categorized into {len(owned_companies)} owned companies and {len(unowned_companies)} unowned companies"
         )
 
         return {
