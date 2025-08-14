@@ -217,7 +217,6 @@ def process_lead_recycling(**kwargs):
                     "owner_id": comp["properties"].get("hubspot_owner_id"),
                     "stage": comp["properties"].get("lifecyclestage"),
                     "tier": comp["properties"].get("hs_lead_status"),
-                    "last_stage_date": comp["properties"].get("last_stage_date"),
                     "notes_last_contacted": comp["properties"].get(
                         "notes_last_contacted"
                     ),
@@ -232,7 +231,6 @@ def process_lead_recycling(**kwargs):
                 {
                     "id": comp["id"],
                     "tier": comp["properties"].get("hs_lead_status"),
-                    "last_stage_date": comp["properties"].get("last_stage_date"),
                     "notes_last_contacted": comp["properties"].get(
                         "notes_last_contacted"
                     ),
@@ -242,26 +240,17 @@ def process_lead_recycling(**kwargs):
             ]
         )
 
-        # Filter unowned companies for stale leads (older than 90 days)
-        df_unowned["last_stage_date"] = pd.to_datetime(
-            df_unowned["last_stage_date"], errors="coerce"
-        )
+        # Filter unowned companies for leads (older than 90 days by last contacted)
         df_unowned["notes_last_contacted"] = pd.to_datetime(
             df_unowned["notes_last_contacted"], errors="coerce"
         )
 
-        # Prioritize leads: first those older than 90 days by stage date, then by last contacted
         cutoff_date = pd.Timestamp.now() - pd.Timedelta(days=90)
 
-        df_stale_by_stage = df_unowned[
-            df_unowned["last_stage_date"] <= cutoff_date
-        ].sort_values("last_stage_date", ascending=True)
-
-        df_recent_by_contact = df_unowned[
-            df_unowned["last_stage_date"] > cutoff_date
-        ].sort_values("notes_last_contacted", ascending=True)
-
-        df_unowned_sorted = pd.concat([df_stale_by_stage, df_recent_by_contact])
+        # Filter for companies with notes_last_contacted older than 90 days
+        df_unowned_filtered = df_unowned[
+            df_unowned["notes_last_contacted"] <= cutoff_date
+        ]
 
         # Create owner summary
         owner_summary = []
@@ -299,8 +288,8 @@ def process_lead_recycling(**kwargs):
         # Separate unowned companies by tier for assignment
         tier_pools = {}
         for tier in ["Tier 1A", "Tier 1", "Tier 2"]:
-            tier_pools[tier] = df_unowned_sorted[
-                df_unowned_sorted["tier"] == tier
+            tier_pools[tier] = df_unowned_filtered[
+                df_unowned_filtered["tier"] == tier
             ].copy()
 
         # Process each owner
