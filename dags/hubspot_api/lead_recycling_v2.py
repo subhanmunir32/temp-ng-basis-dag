@@ -22,7 +22,7 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 # HubSpot client setup
-access_token = os.getenv("HUBSPOT_OWNER_READ_ONLY_API_KEY")
+access_token = os.getenv("HUBSPOT_LEAD_RECYCLING_TOKEN")
 client = hubspot.Client.create(access_token=access_token)
 
 MAX_LEADS_PER_TIER = {"Tier 1A": 15, "Tier 1": 25, "Tier 2": 40}
