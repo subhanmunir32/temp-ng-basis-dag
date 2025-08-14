@@ -16,7 +16,9 @@ from hubspot.crm.companies import (
     SimplePublicObjectInput,
     ApiException as CompaniesApiException,
 )
+from dotenv import load_dotenv
 
+load_dotenv()
 logger = logging.getLogger(__name__)
 
 # HubSpot client setup
@@ -399,7 +401,7 @@ def batch_update_companies(assignments):
 
 # Slack notification for failures
 slack_notifier_on_failure = create_slack_callback(
-    "🔥 Lead Recycling V2 failed! Check the logs immediately.", "#tech-alerts"
+    "🔥 Lead Recycling V2 failed!", "#tech-alerts"
 )
 
 # DAG definition
