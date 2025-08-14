@@ -6,6 +6,9 @@ from datetime import datetime
 import os
 import logging
 from dags.utils.slack_notifications import create_slack_callback
+import pip
+
+pip.main(["install", "hubspot-api-client"])
 import hubspot
 from hubspot.crm.owners import ApiException as OwnersApiException
 from hubspot.crm.companies import (
