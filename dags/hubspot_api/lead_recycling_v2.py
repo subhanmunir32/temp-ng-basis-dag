@@ -164,7 +164,9 @@ def get_companies_from_hubspot(**kwargs):
         # Separate companies into owned and unowned based on owner criteria
         owned_companies = []
         unowned_companies = []
-
+        print("Sample unowned company properties:")
+        if unowned_companies:
+            print(unowned_companies[0]["properties"].keys())
         for company in all_companies:
             props = company.get("properties", {})
             owner_id = props.get("hubspot_owner_id")
