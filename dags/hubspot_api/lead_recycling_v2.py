@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 # HubSpot client setup
 access_token = os.getenv("HUBSPOT_LEAD_RECYCLING_TOKEN")
+
 client = hubspot.Client.create(access_token=access_token)
 
 MAX_LEADS_PER_TIER = {"Tier 1A": 15, "Tier 1": 25, "Tier 2": 40}
@@ -77,6 +78,7 @@ def get_companies_from_hubspot(**kwargs):
             "notes_last_contacted",
             "on_break",
             "owner_history",
+            "stage",
         ]
 
         def fetch_all_results(search_request):
@@ -109,30 +111,30 @@ def get_companies_from_hubspot(**kwargs):
         search_request = {
             "filterGroups": [
                 # Filter group 1: Owned companies (both Suspect and Prospect stages)
-                {
-                    "filters": [
-                        {
-                            "propertyName": "hubspot_owner_id",
-                            "operator": "IN",
-                            "values": owner_ids,
-                        },
-                        {
-                            "propertyName": "lifecyclestage",
-                            "operator": "IN",
-                            "values": ["Suspect", "Prospect"],
-                        },
-                        {
-                            "propertyName": "hs_lead_status",
-                            "operator": "IN",
-                            "values": ["Tier 1A", "Tier 1", "Tier 2"],
-                        },
-                    ]
-                },
+                # {
+                #     "filters": [
+                #         {
+                #             "propertyName": "hubspot_owner_id",
+                #             "operator": "IN",
+                #             "values": owner_ids,
+                #         },
+                #         {
+                #             "propertyName": "lifecyclestage",
+                #             "operator": "IN",
+                #             "values": ["Suspect", "Prospect"],
+                #         },
+                #         {
+                #             "propertyName": "hs_lead_status",
+                #             "operator": "IN",
+                #             "values": ["Tier 1A", "Tier 1", "Tier 2"],
+                #         },
+                #     ]
+                # },
                 # Filter group 2: Unowned companies (Suspect stage only for recycling)
                 {
                     "filters": [
                         {
-                            "propertyName": "lifecyclestage",
+                            "propertyName": "stage",
                             "operator": "EQ",
                             "value": "Suspect",
                         },
@@ -141,10 +143,11 @@ def get_companies_from_hubspot(**kwargs):
                             "operator": "IN",
                             "values": ["Tier 1A", "Tier 1", "Tier 2"],
                         },
-                        {
-                            "propertyName": "hubspot_owner_id",
-                            "operator": "NOT_HAS_PROPERTY",
-                        },
+                        # {
+                        #     "propertyName": "hubspot_owner_id",
+                        #     "operator": "NOT_IN",
+                        #     "values": owner_ids,
+                        # },
                         {
                             "propertyName": "on_break",
                             "operator": "NEQ",
@@ -160,7 +163,15 @@ def get_companies_from_hubspot(**kwargs):
         logger.info("Fetching all relevant companies in single API call...")
         all_companies = fetch_all_results(search_request)
         logger.info(f"Retrieved {len(all_companies)} total companies")
-
+        # logger.info(
+        #     f"Sample company properties: {all_companies[0]['properties'].keys()}"
+        # )
+        # logger.info(
+        #     f"Sample company properties: {all_companies[1]['properties'].keys()}"
+        # )
+        # logger.info(
+        #     f"Sample company properties: {all_companies[2]['properties'].keys()}"
+        # )
         # Separate companies into owned and unowned based on owner criteria
         owned_companies = []
         unowned_companies = []
@@ -220,7 +231,7 @@ def process_lead_recycling(**kwargs):
                     "stage": comp["properties"].get("lifecyclestage"),
                     "tier": comp["properties"].get("hs_lead_status"),
                     "notes_last_contacted": comp["properties"].get(
-                        "notes_last_contacted"
+                        "notesLastContacted"
                     ),
                     "owner_history": comp["properties"].get("owner_history", ""),
                 }
@@ -233,9 +244,7 @@ def process_lead_recycling(**kwargs):
                 {
                     "id": comp["id"],
                     "tier": comp["properties"].get("hs_lead_status"),
-                    "notes_last_contacted": comp["properties"].get(
-                        "notes_last_contacted"
-                    ),
+                    "notesLastContacted": comp["properties"].get("notesLastContacted"),
                     "owner_history": comp["properties"].get("owner_history", ""),
                 }
                 for comp in unowned_companies
@@ -243,15 +252,15 @@ def process_lead_recycling(**kwargs):
         )
 
         # Filter unowned companies for leads (older than 90 days by last contacted)
-        df_unowned["notes_last_contacted"] = pd.to_datetime(
-            df_unowned["notes_last_contacted"], errors="coerce"
+        df_unowned["notesLastContacted"] = pd.to_datetime(
+            df_unowned["notesLastContacted"], errors="coerce"
         )
 
         cutoff_date = pd.Timestamp.now() - pd.Timedelta(days=90)
 
         # Filter for companies with notes_last_contacted older than 90 days
         df_unowned_filtered = df_unowned[
-            df_unowned["notes_last_contacted"] <= cutoff_date
+            df_unowned["notesLastContacted"] <= cutoff_date
         ]
 
         # Create owner summary
