@@ -71,6 +71,8 @@ def get_companies_from_hubspot(**kwargs):
 
         # Properties to retrieve
         properties = [
+            "name",
+            "hs_object_id",
             "lifecyclestage",
             "hs_lead_status",
             "hubspot_owner_id",
@@ -229,9 +231,9 @@ def process_lead_recycling(**kwargs):
                     "id": comp["id"],
                     "owner_id": comp["properties"].get("hubspot_owner_id"),
                     "stage": comp["properties"].get("lifecyclestage"),
-                    "tier": comp["properties"].get("hs_lead_status"),
+                    "hs_lead_status": comp["properties"].get("hs_lead_status"),
                     "notes_last_contacted": comp["properties"].get(
-                        "notesLastContacted"
+                        "notes_last_contacted"
                     ),
                     "owner_history": comp["properties"].get("owner_history", ""),
                 }
@@ -243,8 +245,10 @@ def process_lead_recycling(**kwargs):
             [
                 {
                     "id": comp["id"],
-                    "tier": comp["properties"].get("hs_lead_status"),
-                    "notesLastContacted": comp["properties"].get("notesLastContacted"),
+                    "hs_lead_status": comp["properties"].get("hs_lead_status"),
+                    "notes_last_contacted": comp["properties"].get(
+                        "notes_last_contacted"
+                    ),
                     "owner_history": comp["properties"].get("owner_history", ""),
                 }
                 for comp in unowned_companies
@@ -252,22 +256,28 @@ def process_lead_recycling(**kwargs):
         )
 
         # Filter unowned companies for leads (older than 90 days by last contacted)
-        df_unowned["notesLastContacted"] = pd.to_datetime(
-            df_unowned["notesLastContacted"], errors="coerce"
+        # Ensure notes_last_contacted column exists even if all values are None
+        if "notes_last_contacted" not in df_unowned.columns:
+            df_unowned["notes_last_contacted"] = None
+
+        df_unowned["notes_last_contacted"] = pd.to_datetime(
+            df_unowned["notes_last_contacted"], errors="coerce"
         )
 
         cutoff_date = pd.Timestamp.now() - pd.Timedelta(days=90)
 
         # Filter for companies with notes_last_contacted older than 90 days
         df_unowned_filtered = df_unowned[
-            df_unowned["notesLastContacted"] <= cutoff_date
+            df_unowned["notes_last_contacted"] <= cutoff_date
         ]
 
         # Create owner summary
         owner_summary = []
         for owner in owners:
             owner_id = owner["id"]
-            owner_name = f"{owner['firstName']} {owner['lastName']}"
+            owner_name = (
+                f"{owner.get('firstName', 'Unknown')} {owner.get('lastName', 'User')}"
+            )
 
             # Count current leads by tier and stage
             owner_companies = df_owned[df_owned["owner_id"] == owner_id]
@@ -276,11 +286,13 @@ def process_lead_recycling(**kwargs):
 
             for tier in ["Tier 1A", "Tier 1", "Tier 2"]:
                 # Count total leads (both Suspect and Prospect stages)
-                total_count = len(owner_companies[owner_companies["tier"] == tier])
+                total_count = len(
+                    owner_companies[owner_companies["hs_lead_status"] == tier]
+                )
                 # Count Sales Qualified leads (Suspect stage only)
                 sq_count = len(
                     owner_companies[
-                        (owner_companies["tier"] == tier)
+                        (owner_companies["hs_lead_status"] == tier)
                         & (owner_companies["stage"] == "Suspect")
                     ]
                 )
@@ -300,7 +312,7 @@ def process_lead_recycling(**kwargs):
         tier_pools = {}
         for tier in ["Tier 1A", "Tier 1", "Tier 2"]:
             tier_pools[tier] = df_unowned_filtered[
-                df_unowned_filtered["tier"] == tier
+                df_unowned_filtered["hs_lead_status"] == tier
             ].copy()
 
         # Process each owner
