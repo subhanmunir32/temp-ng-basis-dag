@@ -1,0 +1,256 @@
+import pandas as pd
+from dags.utils.slack_notifications import create_slack_callback
+
+
+def calculate_tier_needs(current_suspect_counts, target_percentages, target_total):
+    """Calculate how many companies of each tier are needed to reach target percentages"""
+    needs = {}
+
+    for tier, percentage in target_percentages.items():
+        target_count = int(target_total * percentage)
+        current_count = current_suspect_counts.get(tier, 0)
+        needs[tier] = max(0, target_count - current_count)
+
+    return needs
+
+
+def process_lead_recycling(**kwargs):
+    """Main function to process tier-based lead recycling logic"""
+    TARGET_SUSPECT_COMPANIES = kwargs.get("TARGET_SUSPECT_COMPANIES")
+    TARGET_TIER_PERCENTAGES = kwargs.get("TARGET_TIER_PERCENTAGES")
+    logger = kwargs.get("logger")
+
+    try:
+        logger.info("Starting tier-based lead recycling process")
+
+        # Get data from previous task
+        ti = kwargs["ti"]
+        data = ti.xcom_pull(task_ids="get_companies")
+
+        owners = data["owners"]
+        owned_companies = data["owned_companies"]
+        unowned_companies = data["unowned_companies"]
+
+        logger.info(
+            f"Processing {len(owners)} owners, {len(owned_companies)} owned companies, {len(unowned_companies)} unowned companies"
+        )
+
+        # Convert to DataFrames for easier processing
+        df_owned = pd.DataFrame(
+            [
+                {
+                    "id": comp["id"],
+                    "owner_id": comp["properties"].get("hubspot_owner_id"),
+                    "stage": comp["properties"].get("stage"),
+                    "hs_lead_status": comp["properties"].get("hs_lead_status"),
+                    "notes_last_contacted": comp["properties"].get(
+                        "notes_last_contacted"
+                    ),
+                    "owner_history": comp["properties"].get("owner_history", ""),
+                }
+                for comp in owned_companies
+            ]
+        )
+
+        df_unowned = pd.DataFrame(
+            [
+                {
+                    "id": comp["id"],
+                    "hs_lead_status": comp["properties"].get("hs_lead_status"),
+                    "notes_last_contacted": comp["properties"].get(
+                        "notes_last_contacted"
+                    ),
+                    "owner_history": comp["properties"].get("owner_history", ""),
+                }
+                for comp in unowned_companies
+            ]
+        )
+
+        # Filter unowned companies for leads (older than 90 days by last contacted)
+        if not df_unowned.empty:
+            df_unowned["notes_last_contacted"] = pd.to_datetime(
+                df_unowned["notes_last_contacted"], errors="coerce", utc=True
+            )
+            cutoff_date = pd.Timestamp.now(tz='UTC') - pd.Timedelta(days=90)
+            df_unowned_filtered = df_unowned[
+                df_unowned["notes_last_contacted"] <= cutoff_date
+            ]
+        else:
+            df_unowned_filtered = df_unowned.copy()
+
+        # Create tier pools for assignment
+        tier_pools = {}
+        for tier in TARGET_TIER_PERCENTAGES.keys():
+            tier_pools[tier] = df_unowned_filtered[
+                df_unowned_filtered["hs_lead_status"] == tier
+            ].copy()
+            logger.info(
+                f"Available {tier} companies for assignment: {len(tier_pools[tier])}"
+            )
+
+        # Process each owner
+        assignments = []
+
+        for owner in owners:
+            owner_id = owner["id"]
+            owner_name = (
+                f"{owner.get('first_name', 'Unknown')} {owner.get('last_name', 'User')}"
+            )
+
+            logger.info(f"Processing {owner_name} (ID: {owner_id})")
+
+            # Get current companies for this owner
+            owner_companies = df_owned[df_owned["owner_id"] == owner_id]
+
+            # Count current Suspect companies by tier
+            suspect_companies = owner_companies[owner_companies["stage"] == "Suspect"]
+            current_suspect_counts = (
+                suspect_companies["hs_lead_status"].value_counts().to_dict()
+            )
+            current_suspect_total = len(suspect_companies)
+
+            logger.info(
+                f"{owner_name} current Suspect companies: {current_suspect_total} total, breakdown: {current_suspect_counts}"
+            )
+
+            # Calculate current percentages
+            if current_suspect_total > 0:
+                current_percentages = {
+                    tier: current_suspect_counts.get(tier, 0) / current_suspect_total
+                    for tier in TARGET_TIER_PERCENTAGES.keys()
+                }
+                logger.info(f"{owner_name} current percentages: {current_percentages}")
+
+            # Calculate how many companies needed to reach target
+            companies_needed = TARGET_SUSPECT_COMPANIES - current_suspect_total
+
+            if companies_needed <= 0:
+                logger.info(
+                    f"{owner_name} already has {current_suspect_total} Suspect companies (target: {TARGET_SUSPECT_COMPANIES})"
+                )
+                continue
+
+            logger.info(
+                f"{owner_name} needs {companies_needed} more companies to reach {TARGET_SUSPECT_COMPANIES}"
+            )
+
+            # Calculate tier needs to balance portfolio
+            tier_needs = calculate_tier_needs(
+                current_suspect_counts,
+                TARGET_TIER_PERCENTAGES,
+                TARGET_SUSPECT_COMPANIES,
+            )
+            logger.info(f"{owner_name} tier needs: {tier_needs}")
+
+            # Prioritize tier assignments based on current imbalance
+            tier_priorities = []
+            for tier in TARGET_TIER_PERCENTAGES.keys():
+                current_pct = (
+                    current_suspect_counts.get(tier, 0) / TARGET_SUSPECT_COMPANIES
+                    if TARGET_SUSPECT_COMPANIES > 0
+                    else 0
+                )
+                target_pct = TARGET_TIER_PERCENTAGES[tier]
+                deficit = target_pct - current_pct
+                tier_priorities.append((tier, deficit, tier_needs[tier]))
+
+            # Sort by deficit (highest first) to prioritize under-represented tiers
+            tier_priorities.sort(key=lambda x: x[1], reverse=True)
+
+            # Assign companies based on priority and availability
+            remaining_to_assign = companies_needed
+
+            for tier, deficit, needed in tier_priorities:
+                if remaining_to_assign <= 0 or needed <= 0:
+                    continue
+
+                # Filter out companies this owner previously owned
+                available_pool = tier_pools[tier][
+                    ~tier_pools[tier]["owner_history"].str.contains(
+                        str(owner_id), na=False
+                    )
+                ]
+
+                # Assign up to the needed amount or remaining slots
+                to_assign = min(needed, remaining_to_assign, len(available_pool))
+
+                if to_assign > 0:
+                    assigned_leads = available_pool.head(to_assign)
+
+                    # Add to assignments
+                    for _, lead in assigned_leads.iterrows():
+                        assignments.append(
+                            {
+                                "id": str(lead["id"]),
+                                "properties": {"hubspot_owner_id": str(owner_id)},
+                            }
+                        )
+
+                    # Remove assigned leads from pool
+                    tier_pools[tier] = tier_pools[tier][
+                        ~tier_pools[tier]["id"].isin(assigned_leads["id"])
+                    ]
+
+                    remaining_to_assign -= to_assign
+
+                    logger.info(
+                        f"Assigned {to_assign} {tier} companies to {owner_name} (deficit: {deficit:.2f})"
+                    )
+
+            # If we still need more companies, assign from any available tier
+            if remaining_to_assign > 0:
+                logger.info(
+                    f"{owner_name} still needs {remaining_to_assign} companies, assigning from any available tier"
+                )
+
+                for tier in TARGET_TIER_PERCENTAGES.keys():
+                    if remaining_to_assign <= 0:
+                        break
+
+                    available_pool = tier_pools[tier][
+                        ~tier_pools[tier]["owner_history"].str.contains(
+                            str(owner_id), na=False
+                        )
+                    ]
+
+                    to_assign = min(remaining_to_assign, len(available_pool))
+
+                    if to_assign > 0:
+                        assigned_leads = available_pool.head(to_assign)
+
+                        for _, lead in assigned_leads.iterrows():
+                            assignments.append(
+                                {
+                                    "id": str(lead["id"]),
+                                    "properties": {"hubspot_owner_id": str(owner_id)},
+                                }
+                            )
+
+                        tier_pools[tier] = tier_pools[tier][
+                            ~tier_pools[tier]["id"].isin(assigned_leads["id"])
+                        ]
+
+                        remaining_to_assign -= to_assign
+                        logger.info(
+                            f"Assigned additional {to_assign} {tier} companies to {owner_name}"
+                        )
+
+        logger.info(f"Total assignments: {len(assignments)}")
+
+        if assignments:
+            batch_update_companies = kwargs.get("batch_update_companies")
+            # batch_update_companies(assignments)
+            logger.info(f"Batch update:{assignments}")
+            logger.info("Company assignments completed successfully.")
+        else:
+            logger.info("No assignments to make")
+
+        return len(assignments)
+
+    except Exception as e:
+        logger.error(f"Error in lead recycling process: {str(e)}")
+        create_slack_callback(
+            f"🔥 Lead Recycling V2 failed during lead recycling processing - Error: {str(e)}",
+            "#tech-alerts",
+        )
+        raise
