@@ -34,9 +34,9 @@ access_token = os.getenv("HUBSPOT_LEAD_RECYCLING_TOKEN")
 
 client = hubspot.Client.create(access_token=access_token)
 
-MAX_LEADS_PER_TIER = {"Tier 1A": 15, "Tier 1": 25, "Tier 2": 40}
+TARGET_SUSPECT_COMPANIES = 20
 
-TARGET_SQ_LEADS_PER_TIER = {"Tier 1A": 4, "Tier 1": 6, "Tier 2": 10}
+TARGET_TIER_PERCENTAGES = {"Tier 1A": 0.20, "Tier 1": 0.30, "Tier 2": 0.50}
 
 TEAM_IDS = ["12440428", "12440437"]
 
@@ -112,8 +112,8 @@ with DAG(
         python_callable=process_lead_recycling,
         op_kwargs={
             "logger": logger,
-            "MAX_LEADS_PER_TIER": MAX_LEADS_PER_TIER,
-            "TARGET_SQ_LEADS_PER_TIER": TARGET_SQ_LEADS_PER_TIER,
+            "TARGET_SUSPECT_COMPANIES": TARGET_SUSPECT_COMPANIES,
+            "TARGET_TIER_PERCENTAGES": TARGET_TIER_PERCENTAGES,
             "batch_update_companies": batch_update_companies,
         },
     )
