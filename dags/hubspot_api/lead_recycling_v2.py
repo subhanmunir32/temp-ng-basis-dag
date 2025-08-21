@@ -86,6 +86,7 @@ with DAG(
         python_callable=batch_update_companies,
         op_kwargs={
             "logger": logger,
+            "client": client,
         },
     )
 

@@ -1,6 +1,5 @@
 from hubspot.crm.companies import (
     BatchInputSimplePublicObjectBatchInput,
-    SimplePublicObjectInput,
     ApiException as CompaniesApiException,
 )
 from dags.utils.slack_notifications import create_slack_callback
@@ -97,12 +96,10 @@ def batch_update_companies(**kwargs):
                 inputs = []
                 for assignment in batch:
                     try:
-                        inputs.append(
-                            SimplePublicObjectInput(
-                                id=str(assignment["id"]),
-                                properties=assignment["properties"],
-                            )
-                        )
+                        inputs.append({
+                            "id": str(assignment["id"]),
+                            "properties": assignment["properties"],
+                        })
                     except Exception as e:
                         raise ValueError(
                             f"Failed to create input for company ID {assignment.get('id', 'unknown')}: {str(e)}"

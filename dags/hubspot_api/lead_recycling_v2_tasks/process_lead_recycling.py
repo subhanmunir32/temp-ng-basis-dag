@@ -256,11 +256,9 @@ def process_lead_recycling(**kwargs):
         logger.info(f"Total assignments: {len(assignments)}")
 
         if assignments:
-            return assignments
+            return {"assignments": assignments}
         else:
             logger.info("No assignments to make")
-
-        return assignments
 
     except Exception as e:
         logger.error(f"Error in lead recycling process: {str(e)}")
