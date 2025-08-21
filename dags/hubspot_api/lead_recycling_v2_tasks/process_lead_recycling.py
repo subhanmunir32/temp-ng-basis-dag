@@ -105,6 +105,9 @@ def process_lead_recycling(**kwargs):
                 )
                 current_suspect_counts = {}
                 current_suspect_total = 0
+                current_prospect_total = 0
+                pipeline_tier_counts = {}
+                pipeline_total = 0
             else:
                 # Get current companies for this owner
                 owner_companies = df_owned[df_owned["owner_id"] == owner_id]
@@ -116,27 +119,61 @@ def process_lead_recycling(**kwargs):
                     )
                     current_suspect_counts = {}
                     current_suspect_total = 0
+                    current_prospect_total = 0
+                    pipeline_tier_counts = {}
+                    pipeline_total = 0
                 else:
-                    # Count current Suspect companies by tier
+                    # Count current Suspect companies by tier for assignment limits
                     suspect_companies = owner_companies[
                         owner_companies["stage"] == "Suspect"
+                    ]
+                    prospect_companies = owner_companies[
+                        owner_companies["stage"] == "Prospect"
                     ]
                     current_suspect_counts = (
                         suspect_companies["hs_lead_status"].value_counts().to_dict()
                     )
                     current_suspect_total = len(suspect_companies)
+                    current_prospect_total = len(prospect_companies)
+
+                    # Count both Suspect and Prospect companies for tier percentage calculation
+                    pipeline_companies = owner_companies[
+                        owner_companies["stage"].isin(["Suspect", "Prospect"])
+                    ]
+                    pipeline_tier_counts = (
+                        pipeline_companies["hs_lead_status"].value_counts().to_dict()
+                    )
+                    pipeline_total = len(pipeline_companies)
 
             logger.info(
                 f"{owner_name} current Suspect companies: {current_suspect_total} total, breakdown: {current_suspect_counts}"
             )
+            logger.info(
+                f"{owner_name} current Prospect companies: {current_prospect_total} total,"
+            )
 
-            # Calculate current percentages
-            if current_suspect_total > 0:
+            # Log pipeline totals (Suspect + Prospect) for tier percentage calculation
+            if "pipeline_total" in locals():
+                logger.info(
+                    f"{owner_name} total pipeline companies (Suspect + Prospect): {pipeline_total}, breakdown: {pipeline_tier_counts}"
+                )
+            else:
+                pipeline_tier_counts = {}
+                pipeline_total = 0
+
+            # Calculate current percentages based on entire pipeline (Suspect + Prospect)
+            if pipeline_total > 0:
                 current_percentages = {
-                    tier: current_suspect_counts.get(tier, 0) / current_suspect_total
+                    tier: pipeline_tier_counts.get(tier, 0) / pipeline_total
                     for tier in TARGET_TIER_PERCENTAGES.keys()
                 }
-                logger.info(f"{owner_name} current percentages: {current_percentages}")
+                logger.info(
+                    f"{owner_name} current pipeline percentages (Suspect + Prospect): {current_percentages}"
+                )
+            else:
+                current_percentages = {
+                    tier: 0 for tier in TARGET_TIER_PERCENTAGES.keys()
+                }
 
             # Calculate how many companies needed to reach target
             companies_needed = TARGET_SUSPECT_COMPANIES - current_suspect_total
@@ -159,14 +196,11 @@ def process_lead_recycling(**kwargs):
             )
             logger.info(f"{owner_name} tier needs: {tier_needs}")
 
-            # Prioritize tier assignments based on current imbalance
+            # Prioritize tier assignments based on current pipeline imbalance
             tier_priorities = []
             for tier in TARGET_TIER_PERCENTAGES.keys():
-                current_pct = (
-                    current_suspect_counts.get(tier, 0) / TARGET_SUSPECT_COMPANIES
-                    if TARGET_SUSPECT_COMPANIES > 0
-                    else 0
-                )
+                # Use pipeline percentages (Suspect + Prospect) to determine priority
+                current_pct = current_percentages.get(tier, 0)
                 target_pct = TARGET_TIER_PERCENTAGES[tier]
                 deficit = target_pct - current_pct
                 tier_priorities.append((tier, deficit, tier_needs[tier]))
@@ -262,13 +296,14 @@ def process_lead_recycling(**kwargs):
     except Exception as e:
         logger.error(f"Error in lead recycling process: {str(e)}")
         from dags.utils.exceptions import DataProcessingError
+
         raise DataProcessingError(
             "Lead recycling processing failed",
             task_id="process_recycling",
             error_details={
                 "target_companies": TARGET_SUSPECT_COMPANIES,
                 "tier_percentages": TARGET_TIER_PERCENTAGES,
-                "processing_step": "company_assignment"
+                "processing_step": "company_assignment",
             },
-            original_exception=e
+            original_exception=e,
         )

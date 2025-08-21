@@ -1,5 +1,3 @@
-
-
 def get_companies_from_hubspot(**kwargs):
     """Fetch companies using HubSpot search API with filters"""
     logger = kwargs.get("logger")
@@ -72,6 +70,11 @@ def get_companies_from_hubspot(**kwargs):
                             "operator": "IN",
                             "values": ["Tier 1A", "Tier 1", "Tier 2"],
                         },
+                        {
+                            "propertyName": "sales_nurturing",
+                            "operator": "NEQ",
+                            "value": "true",
+                        },
                     ]
                 },
                 # Filter group 2: Unowned companies (Suspect stage only for recycling)
@@ -133,13 +136,16 @@ def get_companies_from_hubspot(**kwargs):
     except Exception as e:
         logger.error(f"Failed to fetch companies: {str(e)}")
         from dags.utils.exceptions import HubSpotAPIError
+
         raise HubSpotAPIError(
             "Failed to fetch companies from HubSpot",
             task_id="get_companies",
             error_details={
                 "api_operation": "company_search",
-                "properties_requested": len(properties) if 'properties' in locals() else 0,
-                "owner_count": len(owner_ids) if 'owner_ids' in locals() else 0
+                "properties_requested": (
+                    len(properties) if "properties" in locals() else 0
+                ),
+                "owner_count": len(owner_ids) if "owner_ids" in locals() else 0,
             },
-            original_exception=e
+            original_exception=e,
         )
