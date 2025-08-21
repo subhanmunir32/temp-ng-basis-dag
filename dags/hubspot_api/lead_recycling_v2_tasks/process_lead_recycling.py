@@ -71,7 +71,7 @@ def process_lead_recycling(**kwargs):
             df_unowned["notes_last_contacted"] = pd.to_datetime(
                 df_unowned["notes_last_contacted"], errors="coerce", utc=True
             )
-            cutoff_date = pd.Timestamp.now(tz='UTC') - pd.Timedelta(days=90)
+            cutoff_date = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=90)
             df_unowned_filtered = df_unowned[
                 df_unowned["notes_last_contacted"] <= cutoff_date
             ]
@@ -97,17 +97,35 @@ def process_lead_recycling(**kwargs):
                 f"{owner.get('first_name', 'Unknown')} {owner.get('last_name', 'User')}"
             )
 
-            logger.info(f"Processing {owner_name} (ID: {owner_id})")
+            logger.info(f"Processing {owner_name} (ID: {owner_id}) ")
 
-            # Get current companies for this owner
-            owner_companies = df_owned[df_owned["owner_id"] == owner_id]
+            # Check if there are any owned companies at all
+            if df_owned.empty:
+                logger.info(
+                    f"{owner_name} has no current companies, starting fresh (no owned companies in system)"
+                )
+                current_suspect_counts = {}
+                current_suspect_total = 0
+            else:
+                # Get current companies for this owner
+                owner_companies = df_owned[df_owned["owner_id"] == owner_id]
 
-            # Count current Suspect companies by tier
-            suspect_companies = owner_companies[owner_companies["stage"] == "Suspect"]
-            current_suspect_counts = (
-                suspect_companies["hs_lead_status"].value_counts().to_dict()
-            )
-            current_suspect_total = len(suspect_companies)
+                # Check if owner has any companies
+                if owner_companies.empty:
+                    logger.info(
+                        f"{owner_name} has no current companies, starting fresh"
+                    )
+                    current_suspect_counts = {}
+                    current_suspect_total = 0
+                else:
+                    # Count current Suspect companies by tier
+                    suspect_companies = owner_companies[
+                        owner_companies["stage"] == "Suspect"
+                    ]
+                    current_suspect_counts = (
+                        suspect_companies["hs_lead_status"].value_counts().to_dict()
+                    )
+                    current_suspect_total = len(suspect_companies)
 
             logger.info(
                 f"{owner_name} current Suspect companies: {current_suspect_total} total, breakdown: {current_suspect_counts}"
@@ -238,14 +256,11 @@ def process_lead_recycling(**kwargs):
         logger.info(f"Total assignments: {len(assignments)}")
 
         if assignments:
-            batch_update_companies = kwargs.get("batch_update_companies")
-            # batch_update_companies(assignments)
-            logger.info(f"Batch update:{assignments}")
-            logger.info("Company assignments completed successfully.")
+            return assignments
         else:
             logger.info("No assignments to make")
 
-        return len(assignments)
+        return assignments
 
     except Exception as e:
         logger.error(f"Error in lead recycling process: {str(e)}")

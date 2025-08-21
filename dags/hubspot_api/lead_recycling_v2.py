@@ -14,16 +14,15 @@ from dags.hubspot_api.lead_recycling_v2_tasks.get_owner_list_from_hubspot import
 from dags.hubspot_api.lead_recycling_v2_tasks.get_companies_from_hubspot import (
     get_companies_from_hubspot,
 )
+from dags.hubspot_api.lead_recycling_v2_tasks.batch_update_companies import (
+    batch_update_companies,
+)
 import pip
 
 pip.main(["install", "hubspot-api-client"])
 import hubspot
 
-from hubspot.crm.companies import (
-    BatchInputSimplePublicObjectBatchInput,
-    SimplePublicObjectInput,
-    ApiException as CompaniesApiException,
-)
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -37,45 +36,10 @@ client = hubspot.Client.create(access_token=access_token)
 TARGET_SUSPECT_COMPANIES = 20
 
 TARGET_TIER_PERCENTAGES = {"Tier 1A": 0.20, "Tier 1": 0.30, "Tier 2": 0.50}
-
-TEAM_IDS = ["12440428", "12440437"]
-
-
-def batch_update_companies(assignments):
-    """Update company owners in batches"""
-    try:
-        logger.info(f"Updating {len(assignments)} company assignments")
-
-        batch_size = 100
-        for i in range(0, len(assignments), batch_size):
-            batch = assignments[i : i + batch_size]
-
-            # Prepare batch input
-            inputs = [
-                SimplePublicObjectInput(
-                    id=assignment["id"], properties=assignment["properties"]
-                )
-                for assignment in batch
-            ]
-
-            batch_input = BatchInputSimplePublicObjectBatchInput(inputs=inputs)
-
-            # Make API call
-            api_response = client.crm.companies.batch_api.update(
-                batch_input_simple_public_object_batch_input=batch_input
-            )
-
-            logger.info(f"Updated batch of {len(batch)} companies successfully")
-
-        logger.info("All company assignments completed successfully")
-
-    except CompaniesApiException as e:
-        logger.error(f"Error updating companies: {str(e)}")
-        create_slack_callback(
-            f"🔥 Lead Recycling V2 failed to update companies - Error: {str(e)}",
-            "#tech-alerts",
-        )
-        raise
+# production team IDs
+# TEAM_IDS = ["12440428", "12440437"]
+# test team IDs
+TEAM_IDS = ["67817343", "67817346"]
 
 
 # Slack notification for failures
@@ -112,11 +76,23 @@ with DAG(
         python_callable=process_lead_recycling,
         op_kwargs={
             "logger": logger,
+            "client": client,
             "TARGET_SUSPECT_COMPANIES": TARGET_SUSPECT_COMPANIES,
             "TARGET_TIER_PERCENTAGES": TARGET_TIER_PERCENTAGES,
-            "batch_update_companies": batch_update_companies,
+        },
+    )
+    batch_update_companies_task = PythonOperator(
+        task_id="batch_update_companies",
+        python_callable=batch_update_companies,
+        op_kwargs={
+            "logger": logger,
         },
     )
 
     # Define task dependencies
-    get_owners_task >> get_companies_task >> process_recycling_task
+    (
+        get_owners_task
+        >> get_companies_task
+        >> process_recycling_task
+        >> batch_update_companies_task
+    )
