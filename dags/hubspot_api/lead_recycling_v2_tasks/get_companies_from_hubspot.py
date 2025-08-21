@@ -1,4 +1,3 @@
-from dags.utils.slack_notifications import create_slack_callback
 
 
 def get_companies_from_hubspot(**kwargs):
@@ -133,8 +132,14 @@ def get_companies_from_hubspot(**kwargs):
 
     except Exception as e:
         logger.error(f"Failed to fetch companies: {str(e)}")
-        create_slack_callback(
-            f"🔥 Lead Recycling V2 failed to fetch companies - Error: {str(e)}",
-            "#tech-alerts",
+        from dags.utils.exceptions import HubSpotAPIError
+        raise HubSpotAPIError(
+            "Failed to fetch companies from HubSpot",
+            task_id="get_companies",
+            error_details={
+                "api_operation": "company_search",
+                "properties_requested": len(properties) if 'properties' in locals() else 0,
+                "owner_count": len(owner_ids) if 'owner_ids' in locals() else 0
+            },
+            original_exception=e
         )
-        raise

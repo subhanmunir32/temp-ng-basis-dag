@@ -1,5 +1,4 @@
 import pandas as pd
-from dags.utils.slack_notifications import create_slack_callback
 
 
 def calculate_tier_needs(current_suspect_counts, target_percentages, target_total):
@@ -262,8 +261,14 @@ def process_lead_recycling(**kwargs):
 
     except Exception as e:
         logger.error(f"Error in lead recycling process: {str(e)}")
-        create_slack_callback(
-            f"🔥 Lead Recycling V2 failed during lead recycling processing - Error: {str(e)}",
-            "#tech-alerts",
+        from dags.utils.exceptions import DataProcessingError
+        raise DataProcessingError(
+            "Lead recycling processing failed",
+            task_id="process_recycling",
+            error_details={
+                "target_companies": TARGET_SUSPECT_COMPANIES,
+                "tier_percentages": TARGET_TIER_PERCENTAGES,
+                "processing_step": "company_assignment"
+            },
+            original_exception=e
         )
-        raise

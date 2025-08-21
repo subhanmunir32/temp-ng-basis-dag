@@ -1,5 +1,4 @@
 import logging
-from dags.utils.slack_notifications import create_slack_callback
 from hubspot.crm.owners import ApiException as OwnersApiException
 
 logger = logging.getLogger(__name__)
@@ -32,8 +31,14 @@ def get_owner_list_from_hubspot(**kwargs):
         return filtered_owners
 
     except OwnersApiException as e:
-        create_slack_callback(
-            f"🔥 Lead Recycling V2 failed to fetch Hubspot Owners - Error: {str(e)}",
-            "#tech-alerts",
+        from dags.utils.exceptions import OwnerRetrievalError
+        raise OwnerRetrievalError(
+            "Failed to fetch owners from HubSpot",
+            task_id="get_owner_list_from_hubspot",
+            error_details={
+                "api_operation": "get_owners",
+                "team_ids": TEAM_IDS,
+                "api_exception_type": "OwnersApiException"
+            },
+            original_exception=e
         )
-        raise

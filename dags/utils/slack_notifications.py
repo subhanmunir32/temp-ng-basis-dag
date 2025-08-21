@@ -3,56 +3,83 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-def create_slack_callback(message, channel="#tech-alerts", username="Airflow Slack Alerts"):
+
+def create_slack_callback(
+    message, channel="#tech-alerts", username="Airflow Slack Alerts"
+):
     """
     Creates a Slack webhook notification callback with custom message
-    
+
     Args:
         message (str): The message to send (can include Jinja templates)
         channel (str): Slack channel to send to
         username (str): Username for the bot
-    
+
     Returns:
         Slack notification callback function
     """
-    def slack_callback(context):
+
+
+def slack_callback(
+    base_message, channel="#tech-alerts", username="Airflow Slack Alerts"
+):
+    """
+    Creates a simple Slack notification callback that includes exception details.
+
+    Args:
+        base_message (str): Base message to send
+        channel (str): Slack channel to send to
+        username (str): Username for the bot
+
+    Returns:
+        Slack notification callback function
+    """
+
+    def callback(context):
         try:
-            logger.info(f"Sending Slack notification to {channel}")
-            
-            # Render the message template with Airflow context
-            if '{{' in message and '}}' in message:
-                # Simple template rendering for common variables
-                rendered_message = message.replace('{{ dag.dag_id }}', context['dag'].dag_id)
-                rendered_message = rendered_message.replace('{{ ti.task_id }}', context['task_instance'].task_id)
-                rendered_message = rendered_message.replace('{{ ds }}', str(context.get('ds', 'Unknown')))
-                if 'ti.log_url' in rendered_message:
-                    log_url = context.get('task_instance', {}).log_url if hasattr(context.get('task_instance', {}), 'log_url') else 'N/A'
-                    rendered_message = rendered_message.replace('{{ ti.log_url }}', str(log_url))
+            task_instance = context["task_instance"]
+
+            # Build message with task details
+            message_parts = [base_message]
+            message_parts.append(f"*DAG*: {task_instance.dag_id}")
+            message_parts.append(f"*Task*: {task_instance.task_id}")
+
+            message_parts.append(f"*Execution Date*: {context.get('ds', 'Unknown')}")
+
+            # Include exception details if available
+            exception = context.get("exception")
+            if exception:
+                exception_str = str(exception)
+                if exception_str and exception_str != "None":
+                    message_parts.append(f"*Error*: {exception_str}")
+                else:
+                    message_parts.append(
+                        "*Status*: Task failed - no exception details available"
+                    )
             else:
-                rendered_message = message
-            
-            # Use SlackWebhookHook for webhook-based notifications
+                message_parts.append("*Status*: Task failed - no exception in context")
+
+            # Send to Slack
             slack_hook = SlackWebhookHook(
                 slack_webhook_conn_id="Slack_Tech_Alerts_Webhook"
             )
-            
+
             slack_hook.send(
-                text=rendered_message,
-                channel=channel,
-                username=username
+                text="\n".join(message_parts), channel=channel, username=username
             )
-            
-            logger.info("Slack notification sent successfully")
+
+            logger.info("Enhanced Slack notification sent successfully")
             return True
-            
+
         except Exception as e:
-            logger.error(f"Failed to send Slack notification: {str(e)}")
-            # Don't raise the exception - we don't want Slack failures to break the DAG
+            logger.error(f"Failed to send enhanced Slack notification: {str(e)}")
             return False
-    
-    # Give the function a proper name for Airflow
-    slack_callback.__name__ = f"slack_notification_{channel.replace('#', '').replace('-', '_')}"
-    return slack_callback
+
+    callback.__name__ = (
+        f"enhanced_slack_notification_{channel.replace('#', '').replace('-', '_')}"
+    )
+    return callback
+
 
 # # Predefined templates for common use cases
 # FAILURE_TEMPLATE = """🚨 *DAG Failed*

@@ -96,10 +96,12 @@ def batch_update_companies(**kwargs):
                 inputs = []
                 for assignment in batch:
                     try:
-                        inputs.append({
-                            "id": str(assignment["id"]),
-                            "properties": assignment["properties"],
-                        })
+                        inputs.append(
+                            {
+                                "id": str(assignment["id"]),
+                                "properties": assignment["properties"],
+                            }
+                        )
                     except Exception as e:
                         raise ValueError(
                             f"Failed to create input for company ID {assignment.get('id', 'unknown')}: {str(e)}"
