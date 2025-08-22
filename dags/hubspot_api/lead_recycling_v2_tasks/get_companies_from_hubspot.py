@@ -118,9 +118,7 @@ def get_companies_from_hubspot(**kwargs):
             if owner_id and owner_id in owner_ids:
                 owned_companies.append(company)
             elif not owner_id and stage == "Suspect":
-                logger.info(
-                    f"Unowned Suspect company found: {props.get('name')} (ID: {company.get('id')}) (Owner ID: {owner_id})"
-                )
+
                 unowned_companies.append(company)
 
         logger.info(

@@ -37,7 +37,10 @@ def batch_update_companies(**kwargs):
 
         # Validate data structure
         if not data:
-            raise ValueError("No data received from upstream task 'process_recycling'")
+            logger.info(
+                "No data received from upstream task 'process_recycling' - task completed successfully"
+            )
+            return
 
         if not isinstance(data, dict) or "assignments" not in data:
             raise ValueError(
@@ -58,6 +61,7 @@ def batch_update_companies(**kwargs):
         # Validate assignment structure
         invalid_assignments = []
         for i, assignment in enumerate(assignments):
+            print(f"Validating assignment {i + 1}/{len(assignments)}: {assignment}")
             if not isinstance(assignment, dict):
                 invalid_assignments.append(f"Index {i}: not a dict")
                 continue
@@ -110,9 +114,9 @@ def batch_update_companies(**kwargs):
                 batch_input = BatchInputSimplePublicObjectBatchInput(inputs=inputs)
 
                 # Make API call
-                # api_response = client.crm.companies.batch_api.update(
-                #     batch_input_simple_public_object_batch_input=batch_input
-                # )
+                api_response = client.crm.companies.batch_api.update(
+                    batch_input_simple_public_object_batch_input=batch_input
+                )
 
                 total_processed += len(batch)
                 logger.info(

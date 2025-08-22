@@ -1,6 +1,39 @@
 import pandas as pd
 
 
+def get_most_recent_owner(owner_history):
+    """
+    Parse owner_history string and return the most recent owner ID.
+
+    Args:
+        owner_history (str): History string that may contain owner IDs separated by delimiters
+
+    Returns:
+        str or None: Most recent owner ID, or None if history is empty/invalid
+    """
+    try:
+        if not owner_history or pd.isna(owner_history):
+            return None
+
+        # Convert to string in case it's not already
+        owner_history = str(owner_history)
+
+        # Try different common delimiters
+        for delimiter in [";", ",", "|", ":"]:
+            if delimiter in owner_history:
+                parts = owner_history.strip().split(delimiter)
+                # Filter out empty parts and return the last non-empty one
+                non_empty_parts = [part.strip() for part in parts if part.strip()]
+                if non_empty_parts:
+                    return non_empty_parts[-1]
+
+        # If no delimiter found, return the whole string (single owner)
+        return owner_history.strip() if owner_history.strip() else None
+    except Exception:
+        # If any error occurs, return None to be safe
+        return None
+
+
 def calculate_tier_needs(current_suspect_counts, target_percentages, target_total):
     """Calculate how many companies of each tier are needed to reach target percentages"""
     needs = {}
@@ -67,6 +100,7 @@ def process_lead_recycling(**kwargs):
 
         # Filter unowned companies for leads (older than 90 days by last contacted)
         if not df_unowned.empty:
+            logger.info(f"Total unowned companies before filtering: {len(df_unowned)}")
             df_unowned["notes_last_contacted"] = pd.to_datetime(
                 df_unowned["notes_last_contacted"], errors="coerce", utc=True
             )
@@ -74,18 +108,56 @@ def process_lead_recycling(**kwargs):
             df_unowned_filtered = df_unowned[
                 df_unowned["notes_last_contacted"] <= cutoff_date
             ]
+            logger.info(f"Companies after 90-day filter: {len(df_unowned_filtered)}")
+
+            # Log companies filtered out by date
+            filtered_out_by_date = len(df_unowned) - len(df_unowned_filtered)
+            logger.info(
+                f"Companies filtered out by 90-day rule: {filtered_out_by_date}"
+            )
         else:
             df_unowned_filtered = df_unowned.copy()
 
+        # Log unique hs_lead_status values in filtered companies
+        if not df_unowned_filtered.empty:
+            unique_statuses = df_unowned_filtered["hs_lead_status"].value_counts()
+            logger.info(
+                f"hs_lead_status breakdown in filtered companies: {unique_statuses.to_dict()}"
+            )
+
         # Create tier pools for assignment
         tier_pools = {}
+        total_in_tiers = 0
         for tier in TARGET_TIER_PERCENTAGES.keys():
             tier_pools[tier] = df_unowned_filtered[
                 df_unowned_filtered["hs_lead_status"] == tier
             ].copy()
+            tier_count = len(tier_pools[tier])
+            total_in_tiers += tier_count
+            logger.info(f"Available {tier} companies for assignment: {tier_count}")
+
+        # Log companies that don't match any target tier
+        companies_not_in_tiers = len(df_unowned_filtered) - total_in_tiers
+        if companies_not_in_tiers > 0:
             logger.info(
-                f"Available {tier} companies for assignment: {len(tier_pools[tier])}"
+                f"Companies not matching target tiers: {companies_not_in_tiers}"
             )
+
+            # Show what hs_lead_status values these companies have
+            non_tier_companies = df_unowned_filtered[
+                ~df_unowned_filtered["hs_lead_status"].isin(
+                    TARGET_TIER_PERCENTAGES.keys()
+                )
+            ]
+            if not non_tier_companies.empty:
+                non_tier_statuses = non_tier_companies["hs_lead_status"].value_counts()
+                logger.info(
+                    f"Non-tier company hs_lead_status values: {non_tier_statuses.to_dict()}"
+                )
+
+        logger.info(
+            f"Total companies available for assignment: {total_in_tiers} out of {len(df_unowned_filtered)} filtered companies"
+        )
 
         # Process each owner
         assignments = []
@@ -215,11 +287,24 @@ def process_lead_recycling(**kwargs):
                 if remaining_to_assign <= 0 or needed <= 0:
                     continue
 
-                # Filter out companies this owner previously owned
+                # Create mask to exclude companies where current owner was the most recent owner
+                tier_pools[tier]["most_recent_owner"] = tier_pools[tier][
+                    "owner_history"
+                ].apply(get_most_recent_owner)
+
+                # Debug: Show filtering results
+                total_in_tier = len(tier_pools[tier])
+                excluded_by_recent_owner = len(
+                    tier_pools[tier][
+                        tier_pools[tier]["most_recent_owner"] == str(owner_id)
+                    ]
+                )
+                logger.info(
+                    f"Tier {tier}: {total_in_tier} total, {excluded_by_recent_owner} excluded (recent owner: {owner_id})"
+                )
+
                 available_pool = tier_pools[tier][
-                    ~tier_pools[tier]["owner_history"].str.contains(
-                        str(owner_id), na=False
-                    )
+                    tier_pools[tier]["most_recent_owner"] != str(owner_id)
                 ]
 
                 # Assign up to the needed amount or remaining slots
@@ -258,10 +343,14 @@ def process_lead_recycling(**kwargs):
                     if remaining_to_assign <= 0:
                         break
 
+                    # Use most recent owner logic for fallback assignment too
+                    if "most_recent_owner" not in tier_pools[tier].columns:
+                        tier_pools[tier]["most_recent_owner"] = tier_pools[tier][
+                            "owner_history"
+                        ].apply(get_most_recent_owner)
+
                     available_pool = tier_pools[tier][
-                        ~tier_pools[tier]["owner_history"].str.contains(
-                            str(owner_id), na=False
-                        )
+                        tier_pools[tier]["most_recent_owner"] != str(owner_id)
                     ]
 
                     to_assign = min(remaining_to_assign, len(available_pool))
