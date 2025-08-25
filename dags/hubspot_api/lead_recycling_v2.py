@@ -28,7 +28,7 @@ from dotenv import load_dotenv
 load_dotenv()
 logger = logging.getLogger(__name__)
 
-hubspot_access_token = os.getenv("HUBSPOT_LEAD_RECYCLING_TOKEN")
+hubspot_access_token = os.getenv("HUBSPOT_LEAD_RECYCLING_V2_TOKEN")
 
 client = hubspot.Client.create(access_token=hubspot_access_token)
 

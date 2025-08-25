@@ -213,7 +213,9 @@ class HubSpotCompanyOwnerManager:
 
         try:
             response = requests.patch(url, headers=self.headers, json=payload)
-            print(f"API Response for company {company_id}: Status {response.status_code}")
+            print(
+                f"API Response for company {company_id}: Status {response.status_code}"
+            )
             if response.status_code != 200:
                 print(f"Response body: {response.text}")
             response.raise_for_status()
@@ -221,7 +223,7 @@ class HubSpotCompanyOwnerManager:
 
         except requests.exceptions.RequestException as e:
             print(f"Error unassigning owner from company {company_id}: {e}")
-            if hasattr(e, 'response') and e.response:
+            if hasattr(e, "response") and e.response:
                 print(f"Response status: {e.response.status_code}")
                 print(f"Response body: {e.response.text}")
             return False
@@ -356,27 +358,27 @@ def verify_cleared_companies(manager, team_ids: List[str] = None):
     """
     if team_ids is None:
         team_ids = ["67817343", "67817346"]
-    
+
     print("=== VERIFICATION: Checking current state of companies ===")
-    
+
     # Get team owners and their IDs for comparison
     owners = manager.get_team_owners(team_ids)
     team_owner_ids = [owner["id"] for owner in owners]
     print(f"Team owner IDs: {team_owner_ids}")
-    
+
     # Get all companies matching the original criteria
     all_companies = manager.get_companies_with_filters(team_ids)
     print(f"Found {len(all_companies)} companies total matching criteria")
-    
+
     # Separate owned vs unowned and check if owners are team members
     owned_by_team = []
     owned_by_others = []
     unowned_companies = []
-    
+
     for company in all_companies:
         props = company.get("properties", {})
         owner_id = props.get("hubspot_owner_id")
-        
+
         if owner_id and owner_id.strip():
             if owner_id in team_owner_ids:
                 owned_by_team.append(company)
@@ -384,11 +386,11 @@ def verify_cleared_companies(manager, team_ids: List[str] = None):
                 owned_by_others.append(company)
         else:
             unowned_companies.append(company)
-    
+
     print(f"Companies owned by TEAM members: {len(owned_by_team)}")
     print(f"Companies owned by OTHER users: {len(owned_by_others)}")
     print(f"UNOWNED companies: {len(unowned_companies)}")
-    
+
     # Show examples
     if owned_by_team:
         print("\nSample companies owned by TEAM members (should be cleared):")
@@ -398,39 +400,43 @@ def verify_cleared_companies(manager, team_ids: List[str] = None):
             owner_id = props.get("hubspot_owner_id")
             stage = props.get("stage", "Unknown")
             print(f"  {i+1}. {name} (Owner: {owner_id}, Stage: {stage})")
-    
+
     if owned_by_others:
         print("\nSample companies owned by OTHER users (not targeted for clearing):")
         for i, company in enumerate(owned_by_others[:3]):
             props = company.get("properties", {})
             name = props.get("name", "Unknown")
-            owner_id = props.get("hubspot_owner_id") 
+            owner_id = props.get("hubspot_owner_id")
             stage = props.get("stage", "Unknown")
             print(f"  {i+1}. {name} (Owner: {owner_id}, Stage: {stage})")
-    
+
     if unowned_companies:
         print("\nSample UNOWNED companies (available for recycling):")
         for i, company in enumerate(unowned_companies[:3]):
             props = company.get("properties", {})
-            name = props.get("name", "Unknown") 
+            name = props.get("name", "Unknown")
             stage = props.get("stage", "Unknown")
             tier = props.get("hs_lead_status", "Unknown")
             print(f"  {i+1}. {name} (Stage: {stage}, Tier: {tier})")
-    
+
     # Show who owner 45711236 is
     print(f"\n=== DEBUGGING: Checking owner 45711236 ===")
     try:
         import requests
+
         url = f"{manager.base_url}/crm/v3/owners/45711236"
         response = requests.get(url, headers=manager.headers)
         if response.status_code == 200:
             owner_data = response.json()
-            print(f"Owner 45711236 details: {owner_data.get('firstName', 'Unknown')} {owner_data.get('lastName', 'Unknown')}")
+            print(
+                f"Owner 45711236 details: {owner_data.get('firstName', 'Unknown')} {owner_data.get('lastName', 'Unknown')}"
+            )
             print(f"Owner teams: {owner_data.get('teams', [])}")
         else:
             print(f"Could not fetch owner 45711236: {response.status_code}")
     except Exception as e:
         print(f"Error fetching owner details: {e}")
+
 
 def main():
     """
@@ -438,7 +444,7 @@ def main():
     """
     # Configuration
     API_KEY = os.getenv(
-        "HUBSPOT_LEAD_RECYCLING_TOKEN"
+        "HUBSPOT_LEAD_RECYCLING_V2_TOKEN"
     )  # Replace with your actual API key
 
     # Initialize the manager
@@ -446,11 +452,11 @@ def main():
 
     # Verify current state
     verify_cleared_companies(manager)
-    
-    print("\n" + "="*50)
+
+    print("\n" + "=" * 50)
     print("RUNNING CLEARING OPERATION")
-    print("="*50)
-    
+    print("=" * 50)
+
     # Run clearing operation on Suspect stage companies
     manager.unassign_all_company_owners(dry_run=False)
 
