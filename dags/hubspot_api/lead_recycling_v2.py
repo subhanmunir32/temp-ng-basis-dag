@@ -43,7 +43,7 @@ TEAM_IDS = ["12440428", "12440437"]
 with DAG(
     "lead_recycling_v2",
     start_date=datetime(2025, 8, 10),
-    schedule="@weekly",
+    schedule="0 6 * * SUN",
     catchup=False,
 ) as dag:
 
