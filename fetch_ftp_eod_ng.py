@@ -82,7 +82,7 @@ def get_or_fetch_file(
     ymd = local_dt.strftime("%Y%m%d")
     filename = file_pattern.format(ymd=ymd)
     year, month = ymd[:4], ymd[4:6] # we are using this to create folder structure in s3 bucket
-    s3_key = f"{s3_prefix}/raw/{year}/{month}/{filename}"
+    s3_key = f"{s3_prefix}/{year}/{month}/{filename}"
 
     # We have s3 client setup function above so we will use that here
     s3 = _s3_client()
